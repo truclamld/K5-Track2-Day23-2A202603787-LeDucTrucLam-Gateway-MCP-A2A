@@ -11,7 +11,7 @@ Lời giải của nền tảng — sổ ledger bền, không hết hạn:
   Retry gặp pending → ĐỐI SOÁT với API (find_by_reference) trước khi gọi lại.
   Cùng key nhưng payload khác → IdempotencyConflict (giống Stripe trả lỗi 400).
 
-Việc cần làm (tìm TODO): make_key, Ledger (get / put_pending / mark_done), issue_refund_once.
+Việc cần làm (tìm TODOOO): make_key, Ledger (get / put_pending / mark_done), issue_refund_once.
 
 Tự chấm:  pytest -v
 """
@@ -57,28 +57,44 @@ def make_key(workflow_id: str, step: str) -> str:
     """Key TẤT ĐỊNH cho một bước của một workflow: retry phải ra đúng key cũ.
     (Đừng dùng uuid4() hay thời gian — mỗi lần retry sẽ ra key mới.)"""
     # TODO R2.1
-    raise NotImplementedError("TODO R2.1: make_key")
+    return json.dumps([workflow_id, step], separators=(",", ":"))
 
 
 class Ledger:
     def __init__(self, db_path: str) -> None:
         self._db = sqlite3.connect(db_path)
-        # TODO R2.2: tạo bảng ledger nếu chưa có: key (khoá chính), payload (JSON), status, result (JSON)
+        # DONE R2.2: tạo bảng ledger nếu chưa có: key (khoá chính), payload (JSON), status, result (JSON)
+        query = "CREATE TABLE IF NOT EXISTS ledger (key TEXT PRIMARY KEY, payload TEXT, status TEXT, result TEXT)"
+        self._db.execute(query)
 
     def get(self, key: str) -> dict | None:
         """None nếu chưa có key; ngược lại {"payload": dict, "status": "pending"|"done", "result": dict|None}."""
         # TODO R2.3
-        raise NotImplementedError("TODO R2.3: Ledger.get")
+        query = "SELECT payload, status, result FROM ledger WHERE key = ?"
+        row = self._db.execute(query, (key,)).fetchone()
+        if row is None:
+            return None
+
+        payload, status, result = row
+        return {
+            "payload": json.loads(payload),
+            "status": status,
+            "result": json.loads(result) if result is not None else None,
+        }
 
     def put_pending(self, key: str, payload: dict) -> None:
         """Ghi ý định: dòng mới với status 'pending'. Nhớ commit()."""
         # TODO R2.4
-        raise NotImplementedError("TODO R2.4: Ledger.put_pending")
+        query = "INSERT INTO ledger (key, payload, status) VALUES (?, ?, 'pending')"
+        self._db.execute(query, (key, json.dumps(payload)))
+        self._db.commit()
 
     def mark_done(self, key: str, result: dict) -> None:
         """Chuyển dòng sang 'done' và lưu kết quả. Nhớ commit()."""
         # TODO R2.5
-        raise NotImplementedError("TODO R2.5: Ledger.mark_done")
+        query = "UPDATE ledger SET status = 'done', result = ? WHERE key = ?"
+        self._db.execute(query, (json.dumps(result), key))
+        self._db.commit()
 
     def close(self) -> None:
         self._db.close()
@@ -98,4 +114,21 @@ def issue_refund_once(ledger: Ledger, api: PaymentAPI, key: str, order_id: str, 
     Luôn truyền idempotency_key=key khi gọi api.refund(...).
     """
     # TODO R2.6
-    raise NotImplementedError("TODO R2.6: issue_refund_once")
+    payload = {"order_id": order_id, "amount": amount}
+    entry = ledger.get(key)
+    result = None
+
+    if entry is None:
+        ledger.put_pending(key, payload)
+    else:
+        if entry["payload"] != payload:
+            raise IdempotencyConflict(f"Payload khác cho key {key!r}")
+        if entry["status"] == "done":
+            return entry["result"]
+        result = api.find_by_reference(key)
+
+    if result is None:
+        result = api.refund(order_id, amount, now, idempotency_key=key)
+
+    ledger.mark_done(key, result)
+    return result
