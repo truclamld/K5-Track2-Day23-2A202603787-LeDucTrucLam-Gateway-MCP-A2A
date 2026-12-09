@@ -3,7 +3,7 @@
 Bối cảnh: agent CSKH cần tra cứu vận đơn. Team Logistics công bố "shipping-agent" qua A2A.
 Agent khác không thấy code hay dữ liệu bên trong — chỉ thấy Agent Card và trạng thái task.
 
-Việc cần làm (tìm các chỗ TODO):
+Việc cần làm (tìm các chỗ TODOOO):
   1. make_agent_card(base_url)   khai báo Agent Card đúng hợp đồng trong README
   2. ShippingExecutor.execute()  xử lý MỘT yêu cầu tra cứu, kết thúc task ở đúng trạng thái
 
@@ -42,10 +42,28 @@ def make_agent_card(base_url: str) -> AgentCard:
     Gợi ý: so sánh với AGENT_CARD trong 04-platform/4d-a2a/refund_agent.py — cần thêm
     provider, output mode JSON và một skill "shipping.track".
     """
-    # TODO A1.1: trả về AgentCard(...) với name="shipping-agent", version semver, provider,
+    # DONE A1.1: trả về AgentCard(...) với name="shipping-agent", version semver, provider,
     #            default_input_modes / default_output_modes, capabilities, supported_interfaces
     #            (JSONRPC, url=base_url, protocol_version="1.0") và skill "shipping.track".
-    raise NotImplementedError("TODO A1.1: make_agent_card")
+    return AgentCard(
+        name="shipping-agent",
+        description="Tra cứu trạng thái, vị trí và ngày giao dự kiến của vận đơn",
+        version="1.2.0",
+        provider=AgentProvider(organization="Logistics", url="https://logistics.example.com"),
+        default_input_modes = ["text/plain"],
+        default_output_modes = ["text/plain", "application/json"],
+        capabilities=AgentCapabilities(streaming=False),
+        supported_interfaces=[AgentInterface(protocol_binding="JSONRPC", url=base_url, protocol_version="1.0")],
+        skills=[
+            AgentSkill(
+                id="shipping.track",
+                name="Tra cứu vận đơn",
+                description="Tra cứu vận đơn cho 1 đơn hàng",
+                tags=["shipping","tracking"],
+                examples=["Đơn hàng VD-001 đang vận chuyển"]
+            )
+        ]
+    )
 
 
 class ShippingExecutor(AgentExecutor):
@@ -67,7 +85,30 @@ class ShippingExecutor(AgentExecutor):
         #               rồi updater.complete(...)
         #   Data part: {"tracking_id": ..., "status": ..., "location": ..., "eta": ...}
         #   Hàm hữu ích: new_data_part(dict, media_type="application/json"), new_text_part(text=...)
-        raise NotImplementedError("TODO A1.2: ShippingExecutor.execute")
+        have_tracking_id = TRACKING_RE.search(text)
+        #Not found in text
+        if have_tracking_id is None:
+            await updater.reject(reply("Vui lòng cung cấp mã vận đơn dạng VD-1001."))
+            return
+        tracking_id = have_tracking_id.group()
+        #Found but not assigned to any shipments
+        shipment = SHIPMENTS.get(tracking_id)
+        if shipment is None:
+            await updater.failed(reply(f"Không tìm thấy vận đơn {tracking_id}."))
+            return
+        #Found shipment
+        shipment_data = new_data_part(
+            {"tracking_id": tracking_id, **shipment}, media_type="application/json"
+        )
+        shipment_text = new_text_part(
+            text=(
+                f"Vận đơn {tracking_id} có trạng thái {shipment['status']}, "
+                f"vị trí ghi nhận là {shipment['location']}, "
+                f"dự kiến giao ngày {shipment['eta']}."
+            )
+        )
+        await updater.add_artifact(name="shipment", parts=[shipment_data, shipment_text])
+        await updater.complete()
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         raise NotImplementedError("Task một lượt, không hỗ trợ huỷ")
